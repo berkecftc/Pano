@@ -5,9 +5,10 @@
 # Pano
 
 **Kopyaladığın hiçbir şeyi kaybetme.**<br>
-macOS için pano yöneticisi. Geçmişin ekranın altında açılır, seçtiğin öğe doğrudan çalıştığın uygulamaya yapışır.
+Mac, iPhone ve iPad için pano yöneticisi. Mac'te geçmişin ekranın altında açılır, seçtiğin öğe doğrudan çalıştığın uygulamaya yapışır.
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
+![iOS 17+](https://img.shields.io/badge/iOS%20%2F%20iPadOS-17%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-SwiftUI%20%2B%20AppKit-F05138?logo=swift&logoColor=white)
 ![Bağımlılık yok](https://img.shields.io/badge/ba%C4%9F%C4%B1ml%C4%B1l%C4%B1k-yok-2EA44F)
 [![Lisans: MIT](https://img.shields.io/badge/lisans-MIT-3B82F6)](LICENSE)
@@ -52,6 +53,37 @@ Arka arkaya birkaç şey kopyala, sonra her <kbd>⌘</kbd><kbd>V</kbd> sıradaki
 
 Boşluk tuşuyla metni, görseli, dosyayı ya da web sayfasını aç. Metni biçimlendir, görseli döndür, rengi HEX, RGB ve HSL olarak kopyala.
 
+### ☁️ iCloud Drive eşitlemesi
+
+Panoların ve istersen geçmişin, kendi iCloud Drive'ındaki **Pano** klasörü üzerinden Mac, iPhone ve iPad'lerinde aynı kalır. Arada başka bir sunucu yoktur. Kapalı gelir; **Ayarlar › Eşitleme**'den açılır.
+
+### 👥 Paylaşılan panolar
+
+Bir panoya sağ tıklayıp **Paylaş…** de, kişileri iCloud Drive üzerinden davet et. Düzenleme izni verdiğin herkes aynı panoya ekleme yapar. Geçmişin ve diğer panoların paylaşılmaz.
+
+Davet edilen kişi klasörü kabul ettikten sonra **Paylaşılan Panoya Katıl…** ile onu seçer.
+
+### 📱 iPhone ve iPad
+
+Geçmişine ve panolarına telefondan ulaş, ara, dokunarak kopyala, yeni içerik ekle. iOS, uygulamaların panoyu arka planda izlemesine izin vermez; telefonda kopyaladığın şeyi **Yapıştır** düğmesiyle eklersin.
+
+### 🤖 Yapay zekâ araçları
+
+Pano yerleşik bir MCP sunucusu içerir. MCP destekleyen araçlar panolarında arama yapabilir, içerik okuyabilir ve izin verirsen metin kaydedebilir. Kapalı gelir. Açtığında yalnızca panolara sabitlediklerin görünür; geçmiş ve yazma ayrı izinlerdir.
+
+<table>
+<tr>
+<td><img src="docs/settings-sync.png" alt="Eşitleme ayarları"></td>
+<td><img src="docs/settings-ai.png" alt="Yapay zekâ ayarları"></td>
+<td><img src="docs/settings-privacy.png" alt="Gizlilik ayarları"></td>
+</tr>
+<tr>
+<td align="center">Eşitleme</td>
+<td align="center">Yapay zekâ</td>
+<td align="center">Gizlilik</td>
+</tr>
+</table>
+
 ## Kısayollar
 
 | İşlem | Kısayol |
@@ -71,6 +103,8 @@ Boşluk tuşuyla metni, görseli, dosyayı ya da web sayfasını aç. Metni biç
 
 ## Kurulum
 
+### Mac
+
 **Gerekenler:** macOS 14 veya üzeri ve Xcode.
 
 ```bash
@@ -86,6 +120,38 @@ Doğrudan yapıştırma için paneldeki **Doğrudan yapıştırmayı aç** düğ
 > [!NOTE]
 > `build.sh` varsayılan olarak yerel imza kullanır. Bu yüzden her yeni derlemeden sonra izni yenilemen gerekir. Kendi sertifikanla imzalarsan izin kalıcı olur: `PANO_SIGN_ID="Apple Development: …" ./build.sh`
 
+### iPhone ve iPad
+
+1. `iOS/Pano.xcodeproj` dosyasını Xcode'da aç.
+2. **Signing & Capabilities** bölümünde kendi Apple hesabını seç. Xcode paket kimliğini kabul etmezse `app.pano.ios` yerine kendine ait bir kimlik yaz.
+3. Cihazını bağla ve çalıştır. Ücretsiz Apple hesabıyla kurulan uygulamanın 7 günde bir yeniden kurulması gerekir.
+4. Uygulamada **Ayarlar › iCloud Drive Klasörünü Seç** ile Mac'in oluşturduğu **Pano** klasörünü göster.
+
+### Yapay zekâ aracını bağlama
+
+**Ayarlar › Yapay Zekâ**'da erişimi aç, **Yapılandırmayı Kopyala**'ya bas ve aracının MCP ayarlarına ekle:
+
+```json
+{
+  "mcpServers": {
+    "pano": {
+      "command": "/Applications/Pano.app/Contents/MacOS/Pano",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+| Araç | Görevi |
+| --- | --- |
+| `search_clips` | Sözcük, tür, pano ve tarihe göre arar |
+| `get_clip` | Bir öğenin tamamını ya da görselini verir |
+| `list_boards` | Panoları listeler |
+| `save_clip` | Metin kaydeder; yalnızca yazma izni açıksa |
+
+> [!IMPORTANT]
+> Bir aracın okuduğu içerik o aracın sağlayıcısına gidebilir.
+
 ## Nasıl çalışır?
 
 | Konu | Yaklaşım |
@@ -94,9 +160,10 @@ Doğrudan yapıştırma için paneldeki **Doğrudan yapıştırmayı aç** düğ
 | **Depolama** | Yerel SQLite veritabanı. Silinen içeriğin üzerine yazılır. |
 | **Görselde metin** | Apple Vision ile cihaz üzerinde tanınır. |
 | **Yapıştırma** | Panel odağı çalmaz, içerik önceki uygulamaya gider. Klavye düzeninden bağımsızdır. |
+| **Eşitleme** | Her değişiklik klasöre ayrı bir dosya olarak yazılır, en yeni sürüm geçerli olur. Dosya öğeleri ve 25 MB'ı aşan içerik eşitlenmez; geçmişin son 1000 öğesi gönderilir. |
 | **Gizlilik** | Parola yöneticilerinin gizli işaretlediği içerik ve seçtiğin uygulamalar kaydedilmez. Hesap veya analitik yoktur. |
 
-Geçmiş bu Mac'te durur ve şifrelenmez. Bağlantı başlıklarını indirme seçeneği kapalı gelir.
+Geçmiş cihazında durur ve Pano tarafından ayrıca şifrelenmez. Eşitlemeyi açarsan iCloud Drive'a da yazılır. Bağlantı başlıklarını indirme seçeneği kapalı gelir.
 
 <details>
 <summary><b>Kod yapısı</b></summary>
@@ -106,11 +173,15 @@ Geçmiş bu Mac'te durur ve şifrelenmez. Bağlantı başlıklarını indirme se
 | `PanoCore/Classifier.swift` | Kopyalanan içeriğin türünü tanır |
 | `PanoCore/Store.swift` | SQLite deposu, arama, panolar |
 | `PanoCore/PasteboardIO.swift` | Sistem panosunu okur ve yazar |
+| `PanoCore/Sync.swift` | Klasör üzerinden eşitleme ve paylaşılan panolar |
+| `PanoCore/MCPServer.swift` | Yapay zekâ araçları için sunucu ve izinler |
 | `Pano/ClipboardMonitor.swift` | Yeni kopyaları yakalar |
 | `Pano/AppModel.swift` | Durum, seçim ve eylemler |
 | `Pano/BarController.swift`, `BarView.swift`, `CardView.swift` | Alt panel ve klavye |
 | `Pano/Preview.swift`, `Stack.swift`, `Settings.swift` | Önizleme, yığın, ayarlar |
 | `Pano/Paster.swift`, `Keyboard.swift`, `PermissionGuide.swift` | Yapıştırma, kısayollar, izin |
+| `Pano/SyncController.swift` | Eşitleme durumu, paylaşma ve katılma |
+| `iOS/Pano/` | iPhone ve iPad uygulaması |
 | `scripts/` | Uygulama simgesini çizer, bu sayfadaki görüntüleri kaydeder |
 
 </details>
@@ -119,7 +190,7 @@ Geçmiş bu Mac'te durur ve şifrelenmez. Bağlantı başlıklarını indirme se
 <summary><b>Testler</b></summary>
 
 ```bash
-swift test                               # veri katmanı
+swift test                               # veri, eşitleme ve MCP
 swift run Pano --demo --selftest         # arayüz ve klavye akışı
 ```
 

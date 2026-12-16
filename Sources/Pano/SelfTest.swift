@@ -229,8 +229,10 @@ enum SelfTest {
             await shot("compact", "Pano")
             Prefs.shared.panelHeight = 320
             bar.hide()
-            SettingsWindow.show(m)
-            await shot("settings", "Pano Ayarları")
+            for tab in SettingsWindow.Tab.allCases {
+                SettingsWindow.show(m, tab: tab)
+                await shot("settings-\(tab.rawValue)", "Pano Ayarları")
+            }
             Permission.shared.request()
             await shot("permission", "Pano İzin")
         }

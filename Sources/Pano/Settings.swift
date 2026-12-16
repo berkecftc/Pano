@@ -52,7 +52,7 @@ struct SettingsView: View {
     }
 
     private func note(_ s: String) -> some View {
-        Text(s).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        Text(s).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var general: some View {
@@ -176,7 +176,7 @@ struct SettingsView: View {
     }
 
     private var ai: some View {
-        let command = Bundle.main.executablePath ?? ""
+        let command = Prefs.isDemo ? "/Applications/Pano.app/Contents/MacOS/Pano" : Bundle.main.executablePath ?? ""
         let config = "{\n  \"mcpServers\": {\n    \"pano\": {\n      \"command\": \"\(command)\",\n      \"args\": [\"--mcp\"]\n    }\n  }\n}"
         return Form {
             Section {
