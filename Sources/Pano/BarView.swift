@@ -65,6 +65,7 @@ struct BarView: View {
             Menu {
                 Button("Yeni Metin Öğesi") { model.preview.newText() }
                 Button("Yeni Pano") { model.newBoard() }
+                Button("Paylaşılan Panoya Katıl…") { model.sync.joinSharedBoard() }
                 Divider()
                 Button(model.paused ? "Kaydı Sürdür" : "Kaydı Duraklat") { model.paused ? model.resume() : model.pause(nil) }
                 Button("Ayarlar…") { model.bar.hide(); SettingsWindow.show(model) }
@@ -198,6 +199,9 @@ struct BoardTab: View {
                     .onChange(of: focused) { old, new in if old, !new, model.renamingBoard == board.id { commit(board) } }
             } else {
                 Text(board?.name ?? "Geçmiş").lineLimit(1)
+                if board?.isShared == true {
+                    Image(systemName: "person.2.fill").font(.system(size: 10)).foregroundStyle(.secondary).accessibilityLabel("Paylaşılıyor")
+                }
             }
         }
         .font(.system(size: 13, weight: active ? .semibold : .regular))
@@ -228,7 +232,10 @@ struct BoardTab: View {
             }
         }
         Divider()
-        Button("Panoyu Sil…", role: .destructive) { model.deleteBoard(board) }
+        Button(board.isShared ? "Kişileri Yönet…" : "Paylaş…") { model.sync.share(board) }
+        if board.isShared { Button("Finder’da Göster") { model.sync.reveal(board) } }
+        Divider()
+        Button(board.isShared ? "Panodan Ayrıl…" : "Panoyu Sil…", role: .destructive) { model.deleteBoard(board) }
     }
 }
 

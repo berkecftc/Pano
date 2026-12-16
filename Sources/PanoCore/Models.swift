@@ -25,7 +25,7 @@ public enum ItemKind: String, CaseIterable, Sendable {
 }
 
 /// Panodaki tek bir veri gösterimi. `index`, çoklu pano öğelerinde (ör. birkaç dosya) hangi öğeye ait olduğunu söyler.
-public struct Representation: Equatable, Sendable {
+public struct Representation: Equatable, Codable, Sendable {
     public var index: Int
     public var type: String
     public var data: Data
@@ -54,6 +54,8 @@ public struct ClipItem: Identifiable, Equatable, Sendable {
     public var height: Int
     public var linkTitle: String?
     public var ocr: String?
+    /// Son değişikliğin milisaniye damgası; eşitlemede yenisi kazanır.
+    public var version: Int64 = 0
 
     public init(id: String = UUID().uuidString, kind: ItemKind, title: String? = nil, text: String,
                 appID: String? = nil, appName: String? = nil, created: Date = Date(), hash: String,
@@ -86,6 +88,10 @@ public struct Board: Identifiable, Equatable, Sendable {
     public var name: String
     public var color: Int
     public var position: Double
+    public var version: Int64 = 0
+    /// Başkalarıyla paylaşılan panonun klasörüne yer imi. nil ise pano kişiseldir.
+    public var folder: Data?
+    public var isShared: Bool { folder != nil }
 }
 
 public enum DateRange: String, CaseIterable, Sendable {
@@ -117,6 +123,8 @@ public struct Filter: Equatable, Sendable {
     public var kind: ItemKind?
     public var appID: String?
     public var date: DateRange?
+    /// Yalnızca panolara sabitlenenler; geçmiş hiç taranmaz.
+    public var pinnedOnly = false
     public init(query: String = "", kind: ItemKind? = nil, appID: String? = nil, date: DateRange? = nil) {
         self.query = query
         self.kind = kind
@@ -125,7 +133,7 @@ public struct Filter: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        kind == nil && appID == nil && date == nil && query.trimmingCharacters(in: .whitespaces).isEmpty
+        !pinnedOnly && kind == nil && appID == nil && date == nil && query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 }
 

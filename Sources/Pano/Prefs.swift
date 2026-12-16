@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import PanoCore
 
 struct Shortcut: Codable, Equatable {
     var keyCode: UInt32
@@ -73,12 +74,17 @@ final class Prefs {
     var panelHeight: Double { didSet { d.set(panelHeight, forKey: "panelHeight") } }
     var openShortcut: Shortcut { didSet { save(openShortcut, "openShortcut") } }
     var stackShortcut: Shortcut { didSet { save(stackShortcut, "stackShortcut") } }
+    var syncEnabled: Bool { didSet { d.set(syncEnabled, forKey: "syncEnabled") } }
+    var syncHistory: Bool { didSet { d.set(syncHistory, forKey: "syncHistory") } }
+    var mcpEnabled: Bool { didSet { d.set(mcpEnabled, forKey: "mcpEnabled") } }
+    var mcpHistory: Bool { didSet { d.set(mcpHistory, forKey: "mcpHistory") } }
+    var mcpWrite: Bool { didSet { d.set(mcpWrite, forKey: "mcpWrite") } }
     var didWelcome: Bool { didSet { d.set(didWelcome, forKey: "didWelcome") } }
 
     private init() {
         let d = self.d
         d.register(defaults: ["retention": 30, "directPaste": true, "ignoreConfidential": true, "linkPreviews": false,
-                              "recognizeText": true, "ignoredApps": Prefs.defaultIgnored, "panelHeight": 320.0])
+                              "recognizeText": true, "ignoredApps": Prefs.defaultIgnored, "panelHeight": 320.0, "syncHistory": true])
         func shortcut(_ key: String) -> Shortcut? { d.data(forKey: key).flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } }
         retention = Retention(rawValue: d.integer(forKey: "retention")) ?? .month
         directPaste = d.bool(forKey: "directPaste")
@@ -89,7 +95,18 @@ final class Prefs {
         panelHeight = d.double(forKey: "panelHeight")
         openShortcut = shortcut("openShortcut") ?? .open
         stackShortcut = shortcut("stackShortcut") ?? .stack
+        syncEnabled = d.bool(forKey: "syncEnabled")
+        syncHistory = d.bool(forKey: "syncHistory")
+        mcpEnabled = d.bool(forKey: "mcpEnabled")
+        mcpHistory = d.bool(forKey: "mcpHistory")
+        mcpWrite = d.bool(forKey: "mcpWrite")
         didWelcome = d.bool(forKey: "didWelcome")
+    }
+
+    /// MCP süreci uygulamadan ayrı çalışır; ayarın o anki halini her seferinde diskten okur.
+    static func mcpAccess() -> MCPServer.Access {
+        let d = UserDefaults.standard
+        return .init(enabled: d.bool(forKey: "mcpEnabled"), history: d.bool(forKey: "mcpHistory"), write: d.bool(forKey: "mcpWrite"))
     }
 
     private func save(_ s: Shortcut, _ key: String) { d.set(try? JSONEncoder().encode(s), forKey: key) }

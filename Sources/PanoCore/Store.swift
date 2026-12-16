@@ -43,7 +43,33 @@ public final class Store {
             "CREATE INDEX IF NOT EXISTS items_hash ON items(hash)",
             "CREATE INDEX IF NOT EXISTS payloads_item ON payloads(item)",
         ] { try run(sql) }
+        sqlite3_busy_timeout(db, 5000)
+        try migrate()
     }
+
+    /// Sürüm 1: eşitleme için damgalar, silinenler ve görülenler.
+    private func migrate() throws {
+        let version = try query("PRAGMA user_version", []) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
+        guard version < 1 else { return }
+        try transaction {
+            // Başka bir bağlantı (ör. MCP süreci) aynı anda yükseltmiş olabilir
+            guard try query("PRAGMA user_version", [], { Int(sqlite3_column_int64($0, 0)) }).first == 0 else { return }
+            try run("ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+            try run("UPDATE items SET version = CAST(created * 1000 AS INTEGER)")
+            try run("ALTER TABLE boards ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+            try run("UPDATE boards SET version = 1")
+            try run("ALTER TABLE boards ADD COLUMN folder BLOB")
+            try run("CREATE TABLE tombstones(vault TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(vault, key))")
+            try run("CREATE TABLE seen(vault TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(vault, key))")
+            try run("PRAGMA user_version = 1")
+        }
+    }
+
+    /// Cihaz saatleri kaysa bile bir öğenin yeni hali her zaman eskisinden büyük damga alır.
+    static func stamp(after old: Int64 = 0) -> Int64 { max(Int64(Date().timeIntervalSince1970 * 1000), old + 1) }
+
+    /// Bu bağlantının yaptığı toplam değişiklik; eşitlemeyi tetiklemek için.
+    public var changeCount: Int { Int(sqlite3_total_changes64(db)) }
 
     deinit { sqlite3_close(db) }
 
@@ -54,12 +80,14 @@ public final class Store {
     public func add(_ item: ClipItem, _ reps: [Representation], thumbnail: Data? = nil) throws -> ClipItem {
         try transaction {
             var item = item
+            item.version = Self.stamp()
             if item.boardID == nil,
                let old = try select("WHERE hash = ? AND board IS NULL", [.text(item.hash)]).first {
                 item.id = old.id
                 item.title = old.title
                 item.linkTitle = old.linkTitle
                 item.ocr = old.ocr
+                item.version = Self.stamp(after: old.version)
                 let oldThumb = try self.thumbnail(old.id)
                 try run("DELETE FROM items WHERE id = ?", [.text(old.id)])
                 try write(item, reps, thumbnail ?? oldThumb)
@@ -71,11 +99,11 @@ public final class Store {
     }
 
     private func write(_ item: ClipItem, _ reps: [Representation], _ thumb: Data?) throws {
-        try run("INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        try run("INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
             .text(item.id), .text(item.kind.rawValue), .opt(item.title), .text(item.text), .int(item.text.count),
             .opt(item.appID), .opt(item.appName), .real(item.created.timeIntervalSince1970), .text(item.hash),
             .opt(item.boardID), .real(item.position), .int(item.width), .int(item.height),
-            .opt(item.linkTitle), .opt(item.ocr), .text(Self.searchText(item)),
+            .opt(item.linkTitle), .opt(item.ocr), .text(Self.searchText(item)), .int(Int(item.version)),
         ])
         for r in reps {
             try run("INSERT INTO payloads VALUES(?,?,?,?)", [.text(item.id), .int(r.index), .text(r.type), .blob(r.data)])
@@ -102,6 +130,7 @@ public final class Store {
             conditions.append("instr(search, ?) > 0")
             args.append(.text(String(word)))
         }
+        if filter.pinnedOnly { conditions.append("board IS NOT NULL") }
         if let k = filter.kind { conditions.append("kind = ?"); args.append(.text(k.rawValue)) }
         if let a = filter.appID { conditions.append("app_id = ?"); args.append(.text(a)) }
         if let d = filter.date {
@@ -121,10 +150,10 @@ public final class Store {
         return try select(tail + " LIMIT ?", args + [.int(limit)])
     }
 
-    private func select(_ tail: String, _ args: [SQL]) throws -> [ClipItem] {
+    func select(_ tail: String, _ args: [SQL]) throws -> [ClipItem] {
         try query("""
             SELECT id, kind, title, substr(text, 1, \(Self.previewLength)), chars, app_id, app_name, created, hash, board, pos,
-                   width, height, link_title, ocr FROM items \(tail)
+                   width, height, link_title, ocr, version FROM items \(tail)
             """, args) { s in
             var item = ClipItem(
                 id: Self.string(s, 0) ?? "", kind: ItemKind(rawValue: Self.string(s, 1) ?? "") ?? .text,
@@ -134,6 +163,7 @@ public final class Store {
                 width: Int(sqlite3_column_int64(s, 11)), height: Int(sqlite3_column_int64(s, 12)),
                 linkTitle: Self.string(s, 13), ocr: Self.string(s, 14))
             item.charCount = Int(sqlite3_column_int64(s, 4))
+            item.version = sqlite3_column_int64(s, 15)
             return item
         }
     }
@@ -165,6 +195,7 @@ public final class Store {
             try ids.compactMap { id in
                 guard let snap = try snapshot(id) else { return nil }
                 try run("DELETE FROM items WHERE id = ?", [.text(id)])
+                try bury("i-" + id, vault: try vault(ofBoard: snap.item.boardID), after: snap.item.version)
                 return snap
             }
         }
@@ -181,6 +212,8 @@ public final class Store {
             for s in snaps where try item(s.item.id) == nil {
                 var item = s.item
                 if let b = item.boardID, try !boards().contains(where: { $0.id == b }) { item.boardID = nil }
+                item.version = Self.stamp(after: item.version + 1)
+                try run("DELETE FROM tombstones WHERE key = ?", [.text("i-" + item.id)])
                 try write(item, s.representations, s.thumbnail)
             }
         }
@@ -191,11 +224,12 @@ public final class Store {
         try transaction {
             guard var snap = try snapshot(id) else { return }
             change(&snap.item)
+            snap.item.version = Self.stamp(after: snap.item.version)
             if representations == nil, thumbnail == nil {
                 // Yalnızca üst veri değişti; büyük içerikleri yeniden yazma
                 let i = snap.item
-                try run("UPDATE items SET title = ?, link_title = ?, ocr = ?, search = ? WHERE id = ?",
-                        [.opt(i.title), .opt(i.linkTitle), .opt(i.ocr), .text(Self.searchText(i)), .text(id)])
+                try run("UPDATE items SET title = ?, link_title = ?, ocr = ?, search = ?, version = ? WHERE id = ?",
+                        [.opt(i.title), .opt(i.linkTitle), .opt(i.ocr), .text(Self.searchText(i)), .int(Int(i.version)), .text(id)])
                 return
             }
             try run("DELETE FROM items WHERE id = ?", [.text(id)])
@@ -215,7 +249,13 @@ public final class Store {
 
     /// Geçmişi siler; panolara sabitlenenler kalır.
     public func clearHistory() throws {
-        try run("DELETE FROM items WHERE board IS NULL")
+        try transaction {
+            // Temizlik diğer cihazlara da yansısın
+            for (id, version) in try query("SELECT id, version FROM items WHERE board IS NULL", [], { (Self.string($0, 0) ?? "", sqlite3_column_int64($0, 1)) }) {
+                try bury("i-" + id, vault: Self.home, after: version)
+            }
+            try run("DELETE FROM items WHERE board IS NULL")
+        }
         try run("VACUUM")
         try run("PRAGMA wal_checkpoint(TRUNCATE)")
     }
@@ -223,24 +263,45 @@ public final class Store {
     // MARK: Panolar
 
     public func boards() throws -> [Board] {
-        try query("SELECT id, name, color, pos FROM boards ORDER BY pos", []) {
+        try query("SELECT id, name, color, pos, version, folder FROM boards ORDER BY pos, id", []) {
             Board(id: Self.string($0, 0) ?? "", name: Self.string($0, 1) ?? "",
-                  color: Int(sqlite3_column_int64($0, 2)), position: sqlite3_column_double($0, 3))
+                  color: Int(sqlite3_column_int64($0, 2)), position: sqlite3_column_double($0, 3), version: sqlite3_column_int64($0, 4),
+                  folder: sqlite3_column_type($0, 5) == SQLITE_NULL ? nil : Self.data($0, 5))
         }
     }
 
     @discardableResult
     public func addBoard(name: String, color: Int) throws -> Board {
-        let board = Board(id: UUID().uuidString, name: name, color: color, position: (try boards().last?.position ?? 0) + 1)
-        try run("INSERT INTO boards VALUES(?,?,?,?)", [.text(board.id), .text(name), .int(color), .real(board.position)])
+        let board = Board(id: UUID().uuidString, name: name, color: color, position: (try boards().last?.position ?? 0) + 1, version: Self.stamp())
+        try writeBoard(board)
         return board
     }
 
     public func updateBoard(_ b: Board) throws {
-        try run("UPDATE boards SET name = ?, color = ?, pos = ? WHERE id = ?", [.text(b.name), .int(b.color), .real(b.position), .text(b.id)])
+        guard let old = try boards().first(where: { $0.id == b.id }), old.name != b.name || old.color != b.color || old.position != b.position else { return }
+        try run("UPDATE boards SET name = ?, color = ?, pos = ?, version = ? WHERE id = ?",
+                [.text(b.name), .int(b.color), .real(b.position), .int(Int(Self.stamp(after: old.version))), .text(b.id)])
     }
 
-    public func deleteBoard(_ id: String) throws { try run("DELETE FROM boards WHERE id = ?", [.text(id)]) }
+    private func writeBoard(_ b: Board) throws {
+        try run("INSERT INTO boards(id, name, color, pos, version, folder) VALUES(?,?,?,?,?,?)",
+                [.text(b.id), .text(b.name), .int(b.color), .real(b.position), .int(Int(b.version)), b.folder.map { .blob($0) } ?? .null])
+    }
+
+    /// Kişisel panoyu tüm cihazlardan siler. Paylaşılan panodan yalnızca bu cihaz ayrılır; diğer kişilerin içeriği kalır.
+    public func deleteBoard(_ id: String) throws {
+        guard let board = try boards().first(where: { $0.id == id }) else { return }
+        try transaction {
+            if board.isShared {
+                try run("DELETE FROM seen WHERE vault = ?", [.text(id)])
+                try run("DELETE FROM tombstones WHERE vault = ?", [.text(id)])
+                try run("INSERT OR REPLACE INTO tombstones VALUES(?,?,?)", [.text(Self.left), .text("b-" + id), .int(Int(Self.stamp()))])
+            } else {
+                try buryBoard(board)
+            }
+            try run("DELETE FROM boards WHERE id = ?", [.text(id)])
+        }
+    }
 
     /// Öğenin bir kopyasını panoya koyar; geçmiş temizlense de kopya kalır.
     @discardableResult
@@ -251,19 +312,155 @@ public final class Store {
         snap.item.id = UUID().uuidString
         snap.item.boardID = board
         snap.item.position = (existing.first?.position ?? 0) - 1
+        snap.item.version = Self.stamp()
         try transaction { try write(snap.item, snap.representations, snap.thumbnail) }
         return true
     }
 
     /// Pano içinde `id` öğesini `target` öğesinin önüne taşır.
     public func move(_ id: String, before target: String, in board: String) throws {
-        var ids = try items(board: board, limit: .max).map(\.id)
-        guard id != target, let from = ids.firstIndex(of: id) else { return }
-        ids.remove(at: from)
-        guard let to = ids.firstIndex(of: target) else { return }
-        ids.insert(id, at: to)
+        let others = try items(board: board, limit: .max)
+        guard id != target, let moving = others.first(where: { $0.id == id }) else { return }
+        let rest = others.filter { $0.id != id }
+        guard let to = rest.firstIndex(where: { $0.id == target }) else { return }
+        // Yalnızca taşınan öğe değişsin diye iki komşunun ortasına yerleştir
+        let after = rest[to].position
+        let before = to > 0 ? rest[to - 1].position : after - 2
+        try run("UPDATE items SET pos = ?, version = ? WHERE id = ?",
+                [.real((before + after) / 2), .int(Int(Self.stamp(after: moving.version))), .text(id)])
+    }
+
+    // MARK: Eşitleme
+
+    /// Kişisel eşitleme klasörünün adı. Paylaşılan her pano kendi kimliğiyle ayrı bir kasadır.
+    public static let home = "home"
+    private static let left = "left"
+    private static let historyLimit = 1000
+
+    private func vault(ofBoard id: String?) throws -> String {
+        guard let id, try boards().contains(where: { $0.id == id && $0.isShared }) else { return Self.home }
+        return id
+    }
+
+    private func bury(_ key: String, vault: String, after version: Int64) throws {
+        try run("INSERT OR REPLACE INTO tombstones VALUES(?,?,?)", [.text(vault), .text(key), .int(Int(Self.stamp(after: version)))])
+    }
+
+    private func buryBoard(_ board: Board) throws {
+        for item in try items(board: board.id, limit: .max) { try bury("i-" + item.id, vault: Self.home, after: item.version) }
+        try bury("b-" + board.id, vault: Self.home, after: board.version)
+    }
+
+    /// Kasaya ait yerel kayıtların damgaları. Dosya öğeleri yalnızca bu Mac'teki bir yolu gösterdiği için eşitlenmez.
+    func localVersions(vault: String, history: Bool) throws -> [String: Int64] {
+        func map(_ s: OpaquePointer) -> (String, Int64) { (Self.string(s, 0) ?? "", sqlite3_column_int64(s, 1)) }
+        var rows: [(String, Int64)]
+        if vault == Self.home {
+            rows = try query("SELECT 'b-' || id, version FROM boards WHERE folder IS NULL", [], map)
+            rows += try query("SELECT 'i-' || i.id, i.version FROM items i JOIN boards b ON i.board = b.id WHERE b.folder IS NULL AND i.kind <> 'file'", [], map)
+            if history {
+                rows += try query("SELECT 'i-' || id, version FROM items WHERE board IS NULL AND kind <> 'file' ORDER BY created DESC LIMIT \(Self.historyLimit)", [], map)
+            }
+        } else {
+            rows = try query("SELECT 'b-' || id, version FROM boards WHERE id = ?", [.text(vault)], map)
+            rows += try query("SELECT 'i-' || id, version FROM items WHERE board = ? AND kind <> 'file'", [.text(vault)], map)
+        }
+        return Dictionary(rows, uniquingKeysWith: max)
+    }
+
+    func versions(in table: String, vault: String) throws -> [String: Int64] {
+        Dictionary(uniqueKeysWithValues: try query("SELECT key, version FROM \(table) WHERE vault = ?", [.text(vault)]) {
+            (Self.string($0, 0) ?? "", sqlite3_column_int64($0, 1))
+        })
+    }
+
+    func markSeen(_ key: String, _ version: Int64, vault: String) throws {
+        try run("INSERT OR REPLACE INTO seen VALUES(?,?,?)", [.text(vault), .text(key), .int(Int(version))])
+    }
+
+    func forgetTombstone(_ key: String, vault: String) throws {
+        try run("DELETE FROM tombstones WHERE vault = ? AND key = ?", [.text(vault), .text(key)])
+    }
+
+    /// Yeni bir klasöre geçerken neyin gönderildiği bilgisini sıfırlar.
+    public func resetSync(vault: String = Store.home) throws { try run("DELETE FROM seen WHERE vault = ?", [.text(vault)]) }
+
+    func contains(_ key: String) throws -> Bool {
+        let table = key.hasPrefix("b-") ? "boards" : "items"
+        return try !query("SELECT 1 FROM \(table) WHERE id = ?", [.text(String(key.dropFirst(2)))], { _ in true }).isEmpty
+    }
+
+    func hasLeft(board id: String) throws -> Bool { try versions(in: "tombstones", vault: Self.left)["b-" + id] != nil }
+
+    func record(_ key: String) throws -> SyncRecord? {
+        let id = String(key.dropFirst(2))
+        if key.hasPrefix("b-") {
+            return try boards().first { $0.id == id }.map { SyncRecord(board: .init(id: $0.id, name: $0.name, color: $0.color, position: $0.position)) }
+        }
+        return try snapshot(id).map { SyncRecord(item: .init($0)) }
+    }
+
+    /// Uzaktan gelen kaydı uygular. Aynı içerik geçmişte başka kimlikle varsa yalnızca yenisi kalır.
+    /// Öğenin panosu henüz yoksa hiçbir şey yapmaz ve false döner.
+    func apply(_ record: SyncRecord, version: Int64, vault: String) throws -> Bool {
         try transaction {
-            for (n, i) in ids.enumerated() { try run("UPDATE items SET pos = ? WHERE id = ?", [.real(Double(n)), .text(i)]) }
+            if let b = record.board {
+                if let old = try boards().first(where: { $0.id == b.id }) {
+                    // Paylaşılan panonun sırası kişiye özeldir
+                    try run("UPDATE boards SET name = ?, color = ?, pos = ?, version = ? WHERE id = ?",
+                            [.text(b.name), .int(b.color), .real(vault == Self.home ? b.position : old.position), .int(Int(version)), .text(b.id)])
+                } else {
+                    try writeBoard(Board(id: b.id, name: b.name, color: b.color, position: b.position, version: version))
+                }
+            }
+            if let remote = record.item {
+                var snap = remote.snapshot
+                snap.item.version = version
+                if vault != Self.home { snap.item.boardID = vault }
+                if let b = snap.item.boardID {
+                    guard try boards().contains(where: { $0.id == b && ($0.isShared ? b : Self.home) == vault }) else { return false }
+                } else if let twin = try select("WHERE hash = ? AND board IS NULL AND id <> ?", [.text(snap.item.hash), .text(snap.item.id)]).first {
+                    if (twin.created, twin.id) > (snap.item.created, snap.item.id) {
+                        try bury("i-" + snap.item.id, vault: vault, after: version)
+                        return true
+                    }
+                    try run("DELETE FROM items WHERE id = ?", [.text(twin.id)])
+                    try bury("i-" + twin.id, vault: vault, after: twin.version)
+                }
+                if let current = try item(snap.item.id), try self.vault(ofBoard: current.boardID) != vault { return true }
+                try run("DELETE FROM items WHERE id = ?", [.text(snap.item.id)])
+                try write(snap.item, snap.representations, snap.thumbnail)
+            }
+            return true
+        }
+    }
+
+    func applyDeletion(_ key: String, vault: String) throws {
+        let id = String(key.dropFirst(2))
+        if key.hasPrefix("b-") {
+            if vault == Self.home { try run("DELETE FROM boards WHERE id = ? AND folder IS NULL", [.text(id)]) }
+        } else if let current = try item(id), try self.vault(ofBoard: current.boardID) == vault {
+            try run("DELETE FROM items WHERE id = ?", [.text(id)])
+        }
+    }
+
+    /// Kişisel panoyu paylaşılan bir klasöre taşır. Diğer cihazlar panoya o klasörden katılır.
+    public func share(board id: String, folder: Data) throws {
+        guard let board = try boards().first(where: { $0.id == id }), !board.isShared else { return }
+        try transaction {
+            try buryBoard(board)
+            try run("UPDATE boards SET folder = ? WHERE id = ?", [.blob(folder), .text(id)])
+        }
+    }
+
+    /// Paylaşılan bir panoya katılır; içerik ilk eşitlemede gelir.
+    public func join(board id: String, name: String, color: Int, folder: Data) throws {
+        try transaction {
+            try run("DELETE FROM tombstones WHERE vault = ? AND key = ?", [.text(Self.left), .text("b-" + id)])
+            try run("DELETE FROM seen WHERE vault = ?", [.text(id)])
+            // Kişisel klasörden gelmiş eski bir kopya varsa yerini paylaşılan alsın
+            try run("DELETE FROM boards WHERE id = ?", [.text(id)])
+            try writeBoard(Board(id: id, name: name, color: color, position: (try boards().last?.position ?? 0) + 1, version: 0, folder: folder))
         }
     }
 

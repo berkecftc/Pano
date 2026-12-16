@@ -9,6 +9,8 @@ final class AppModel {
     @ObservationIgnored let store: Store
     @ObservationIgnored let monitor: ClipboardMonitor
     @ObservationIgnored let stack: StackController
+    @ObservationIgnored let sync: SyncController
+    @ObservationIgnored private var knownChanges = 0
     @ObservationIgnored lazy var paster = Paster(model: self)
     @ObservationIgnored lazy var bar = BarController(model: self)
     @ObservationIgnored lazy var preview = PreviewController(model: self)
@@ -35,11 +37,13 @@ final class AppModel {
     @ObservationIgnored private let thumbs = NSCache<NSString, NSImage>()
     private static let page = 120
 
-    init(store: Store, pasteboard: NSPasteboard) {
+    init(store: Store, path: String, pasteboard: NSPasteboard) {
         self.store = store
         monitor = ClipboardMonitor(pasteboard: pasteboard)
         stack = StackController()
+        sync = SyncController(path: path)
         stack.model = self
+        sync.model = self
         monitor.onCapture = { [weak self] in self?.captured($0, $1, $2) }
         reload(select: .first)
     }
@@ -58,6 +62,10 @@ final class AppModel {
     enum Select { case first, keep }
 
     func reload(select: Select = .keep) {
+        if store.changeCount != knownChanges {
+            knownChanges = store.changeCount
+            sync.service.syncSoon()
+        }
         attempt {
             boards = try store.boards()
             if let b = boardID, !boards.contains(where: { $0.id == b }) { boardID = nil; return }
@@ -212,7 +220,11 @@ final class AppModel {
                 guard let data, let thumb = Classifier.thumbnail(data) else { return }
                 DispatchQueue.main.async {
                     guard let self, (try? self.store.item(item.id)) != nil else { return }
-                    self.attempt { try self.store.setThumbnail(item.id, thumb) }
+                    self.attempt {
+                        try self.store.setThumbnail(item.id, thumb)
+                        // Görsel de eşitlensin diye damgayı yenile
+                        try self.store.update(item.id) { _ in }
+                    }
                     self.thumbs.removeObject(forKey: item.id as NSString)
                     self.reload()
                 }
@@ -225,6 +237,12 @@ final class AppModel {
         guard let data = try? store.thumbnail(item.id), let image = NSImage(data: data) else { return nil }
         thumbs.setObject(image, forKey: item.id as NSString)
         return image
+    }
+
+    /// Başka bir cihazdan ya da süreçten değişiklik geldiğinde.
+    func refreshFromOutside() {
+        thumbs.removeAllObjects()
+        reload()
     }
 
     func forgetThumbnail(_ id: String) { thumbs.removeObject(forKey: id as NSString) }
@@ -286,11 +304,12 @@ final class AppModel {
 
     func deleteBoard(_ b: Board) {
         let count = attempt { try store.items(board: b.id, limit: .max).count } ?? 0
-        if count > 0 {
+        if count > 0 || b.isShared {
             let alert = NSAlert()
-            alert.messageText = "“\(b.name)” silinsin mi?"
-            alert.informativeText = "İçindeki \(count) öğe de silinir. Bu işlem geri alınamaz."
-            alert.addButton(withTitle: "Panoyu Sil").hasDestructiveAction = true
+            alert.messageText = b.isShared ? "“\(b.name)” panosundan ayrılınsın mı?" : "“\(b.name)” silinsin mi?"
+            alert.informativeText = b.isShared ? "Pano bu Mac’ten kaldırılır. Diğer kişilerdeki içerik durur, istersen yeniden katılabilirsin."
+                : "İçindeki \(count) öğe de silinir. Bu işlem geri alınamaz."
+            alert.addButton(withTitle: b.isShared ? "Ayrıl" : "Panoyu Sil").hasDestructiveAction = true
             alert.addButton(withTitle: "Vazgeç")
             bar.suspendAutoHide = true
             alert.window.level = .popUpMenu
@@ -358,4 +377,7 @@ final class AppModel {
     }
 }
 
-extension Notification.Name { static let panoStateChanged = Notification.Name("panoStateChanged") }
+extension Notification.Name { 
+    static let panoStateChanged = Notification.Name("panoStateChanged")
+    static let panoDatabaseChanged = Notification.Name("app.pano.mac.databaseChanged")
+}

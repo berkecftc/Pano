@@ -3,7 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "Pano",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    products: [.library(name: "PanoCore", targets: ["PanoCore"])],
     targets: [
         .target(name: "PanoCore", swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(

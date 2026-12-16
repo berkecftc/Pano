@@ -3,6 +3,7 @@ import PanoCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) static var shared: AppDelegate!
+    static let dataFolder = URL.applicationSupportDirectory.appending(path: "Pano")
     private var model: AppModel!
     private var statusItem: NSStatusItem!
 
@@ -20,10 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             let dir = Prefs.isDemo
                 ? FileManager.default.temporaryDirectory.appending(path: "PanoDemo-\(ProcessInfo.processInfo.processIdentifier)")
-                : URL.applicationSupportDirectory.appending(path: "Pano")
+                : Self.dataFolder
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let pasteboard = Prefs.isDemo ? NSPasteboard(name: .init("app.pano.demo")) : .general
-            model = AppModel(store: try Store(path: dir.appending(path: "pano.sqlite").path), pasteboard: pasteboard)
+            let path = dir.appending(path: "pano.sqlite").path
+            model = AppModel(store: try Store(path: path), path: path, pasteboard: pasteboard)
         } catch {
             let alert = NSAlert()
             alert.messageText = "Pano açılamadı"
@@ -37,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.prune()
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.model.prune() } }
         model.monitor.start()
+        model.sync.start()
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(databaseChanged), name: .panoDatabaseChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateIcon), name: .panoStateChanged, object: nil)
 
         if Prefs.isDemo { DemoData.seed(model) }
@@ -85,6 +89,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
+    }
+
+    @objc private func databaseChanged() {
+        model.reload()
+        model.sync.service.syncSoon()
     }
 
     @objc private func updateIcon() {

@@ -1,13 +1,16 @@
 import AppKit
 import Combine
+import PanoCore
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsWindow {
     private static var window: NSWindow?
+    enum Tab: String, CaseIterable { case general, shortcuts, privacy, sync, ai }
 
-    static func show(_ model: AppModel) {
+    static func show(_ model: AppModel, tab: Tab? = nil) {
+        if let tab { SettingsState.shared.tab = tab }
         if window == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
             w.title = "Pano Ayarları"
@@ -21,19 +24,28 @@ enum SettingsWindow {
     }
 }
 
+@Observable
+final class SettingsState {
+    static let shared = SettingsState()
+    var tab = SettingsWindow.Tab.general
+}
+
 struct SettingsView: View {
     let model: AppModel
     @Bindable private var prefs = Prefs.shared
+    @Bindable private var state = SettingsState.shared
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var confirmClear = false
     @State private var shortcutError: String?
     private let poll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        TabView {
-            general.tabItem { Label("Genel", systemImage: "gearshape") }
-            shortcuts.tabItem { Label("Kısayollar", systemImage: "keyboard") }
-            privacy.tabItem { Label("Gizlilik", systemImage: "hand.raised") }
+        TabView(selection: $state.tab) {
+            general.tabItem { Label("Genel", systemImage: "gearshape") }.tag(SettingsWindow.Tab.general)
+            shortcuts.tabItem { Label("Kısayollar", systemImage: "keyboard") }.tag(SettingsWindow.Tab.shortcuts)
+            privacy.tabItem { Label("Gizlilik", systemImage: "hand.raised") }.tag(SettingsWindow.Tab.privacy)
+            syncing.tabItem { Label("Eşitleme", systemImage: "arrow.triangle.2.circlepath") }.tag(SettingsWindow.Tab.sync)
+            ai.tabItem { Label("Yapay Zekâ", systemImage: "sparkles") }.tag(SettingsWindow.Tab.ai)
         }
         .frame(width: 520, height: 540)
         .onReceive(poll) { _ in Permission.shared.refresh() }
@@ -99,7 +111,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Gizli olarak işaretlenen içeriği kaydetme", isOn: $prefs.ignoreConfidential)
-            } footer: { note("Parola yöneticilerinin çoğu kopyalanan parolaları böyle işaretler. Geçmiş yalnızca bu Mac’te durur ve şifrelenmez.") }
+            } footer: { note("Parola yöneticilerinin çoğu kopyalanan parolaları böyle işaretler. Geçmiş bu Mac’te şifrelenmeden durur; Eşitleme açıksa iCloud Drive’a da yazılır.") }
             Section("Bu uygulamalardan kopyalananları kaydetme") {
                 ForEach(prefs.ignoredApps.filter { AppIcons.url($0) != nil }, id: \.self) { id in
                     HStack {
@@ -121,6 +133,70 @@ struct SettingsView: View {
                             model.reload(select: .first)
                         }
                     } message: { Text("Panolara sabitlediklerin kalır. Bu işlem geri alınamaz.") }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var syncing: some View {
+        Form {
+            Section {
+                Toggle("iCloud Drive ile eşitle", isOn: $prefs.syncEnabled).onChange(of: prefs.syncEnabled) { model.sync.settingsChanged() }
+                Toggle("Geçmişi de eşitle", isOn: $prefs.syncHistory).disabled(!prefs.syncEnabled)
+                    .onChange(of: prefs.syncHistory) { model.sync.settingsChanged() }
+                LabeledContent("Durum") { syncStatus }
+            } footer: {
+                note("Pano, iCloud Drive’da “Pano” adlı bir klasör kullanır. Aynı Apple hesabındaki Mac, iPhone ve iPad’lerin bu klasör üzerinden eşitlenir. Geçmişi kapatırsan yalnızca panoların eşitlenir. Dosya öğeleri eşitlenmez.")
+            }
+            Section("Paylaşılan panolar") {
+                let shared = model.boards.filter(\.isShared)
+                if shared.isEmpty { Text("Bir panoya sağ tıklayıp Paylaş’ı seç.").foregroundStyle(.secondary) }
+                ForEach(shared) { b in
+                    HStack(spacing: 8) {
+                        Circle().fill(BoardColors.color(b.color)).frame(width: 9, height: 9)
+                        Text(b.name)
+                        Spacer()
+                        Button("Finder’da Göster") { model.sync.reveal(b) }.controlSize(.small)
+                    }
+                }
+                Button("Paylaşılan Panoya Katıl…") { model.sync.joinSharedBoard() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder private var syncStatus: some View {
+        switch model.sync.status {
+        case .off: Text("Kapalı").foregroundStyle(.secondary)
+        case .syncing: ProgressView().controlSize(.small)
+        case .done(let date, let pending):
+            Text(pending > 0 ? "\(pending) öğe indiriliyor" : "Güncel, \(date.formatted(date: .omitted, time: .shortened))").foregroundStyle(.secondary)
+        case .failed(let message): Text(message).foregroundStyle(.red).multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var ai: some View {
+        let command = Bundle.main.executablePath ?? ""
+        let config = "{\n  \"mcpServers\": {\n    \"pano\": {\n      \"command\": \"\(command)\",\n      \"args\": [\"--mcp\"]\n    }\n  }\n}"
+        return Form {
+            Section {
+                Toggle("Yapay zekâ araçları Pano’yu okuyabilsin", isOn: $prefs.mcpEnabled)
+                Toggle(isOn: $prefs.mcpHistory) {
+                    Text("Geçmişi de görsünler")
+                    Text("Kapalıyken yalnızca panolara sabitlediklerin görünür.")
+                }.disabled(!prefs.mcpEnabled)
+                Toggle("Pano’ya metin ekleyebilsinler", isOn: $prefs.mcpWrite).disabled(!prefs.mcpEnabled)
+            } footer: {
+                note("Bir aracın okuduğu içerik, o aracın sağlayıcısına gidebilir. Erişimi kapattığında bağlantı hemen kesilir.")
+            }
+            Section {
+                Text(config).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Yapılandırmayı Kopyala") {
+                    PasteboardIO.write([], to: model.monitor.pasteboard, plainText: config)
+                    Toast.show("Kopyalandı", symbol: "doc.on.doc.fill")
+                }
+            } header: { Text("Bağlantı") } footer: {
+                note("MCP destekleyen bir araçta bu yapılandırmayı MCP sunucuları bölümüne ekle, sonra aracı yeniden başlat.")
             }
         }
         .formStyle(.grouped)

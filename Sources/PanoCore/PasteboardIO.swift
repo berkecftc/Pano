@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 
 public enum PasteboardIO {
@@ -51,3 +52,28 @@ public enum PasteboardIO {
         pb.writeObjects(items)
     }
 }
+#else
+import UIKit
+
+public enum PasteboardIO {
+    /// Yapıştırma isteği kullanıcıdan geldiğinde çağrılmalı; iOS aksi halde izin sorar.
+    public static func representations(from providers: [NSItemProvider]) async -> [Representation] {
+        var out: [Representation] = []
+        for (n, p) in providers.enumerated() {
+            for type in p.registeredTypeIdentifiers where Classifier.supported.contains(type) && type != Classifier.fileURL {
+                let data: Data? = await withCheckedContinuation { done in
+                    _ = p.loadDataRepresentation(forTypeIdentifier: type) { data, _ in done.resume(returning: data) }
+                }
+                if let data, !data.isEmpty { out.append(Representation(index: n, type: type, data: data)) }
+            }
+        }
+        return out
+    }
+
+    public static func write(_ reps: [Representation], plainText: String? = nil) {
+        if let plainText { UIPasteboard.general.string = plainText; return }
+        UIPasteboard.general.items = Dictionary(grouping: reps, by: \.index).sorted { $0.key < $1.key }
+            .map { Dictionary($0.value.map { ($0.type, $0.data as Any) }, uniquingKeysWith: { a, _ in a }) }
+    }
+}
+#endif

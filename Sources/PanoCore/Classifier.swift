@@ -1,5 +1,12 @@
-import AppKit
 import CryptoKit
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Ham pano verisini anlamlı bir öğeye çevirir.
 public enum Classifier {
@@ -46,7 +53,7 @@ public enum Classifier {
         // Görsel: metin yoksa ya da metin yalnızca görselin adresiyse
         if let type = imageTypes.first(where: { first($0) != nil }), var data = first(type),
            trimmed.isEmpty || trimmed == urlString {
-            if type == tiff, let converted = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) {
+            if type == tiff, let converted = png(from: data) {
                 data = converted
                 reps.append(Representation(index: 0, type: png, data: converted))
             }
@@ -57,8 +64,7 @@ public enum Classifier {
         }
 
         // Renk
-        if let data = first(color), trimmed.isEmpty,
-           let c = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data), let hex = hexString(c) {
+        if let data = first(color), trimmed.isEmpty, let hex = hexColor(archived: data) {
             reps.append(Representation(index: 0, type: utf8, data: Data(hex.utf8)))
             return (ClipItem(kind: .color, text: hex, hash: hash("color", Data(hex.utf8))), reps, nil)
         }
@@ -99,16 +105,20 @@ public enum Classifier {
         return (c(24), c(16), c(8), c(0))
     }
 
-    public static func hexString(_ color: NSColor) -> String? {
-        guard let c = color.usingColorSpace(.sRGB) else { return nil }
+    private static func hexColor(archived data: Data) -> String? {
+        #if os(macOS)
+        guard let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data), let c = color.usingColorSpace(.sRGB) else { return nil }
         func v(_ x: CGFloat) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
         return String(format: "#%02X%02X%02X", v(c.redComponent), v(c.greenComponent), v(c.blueComponent))
+        #else
+        return nil
+        #endif
     }
 
     public static func richText(_ reps: [Representation]) -> NSAttributedString? {
         func first(_ type: String) -> Data? { reps.first { $0.type == type }?.data }
-        if let d = first(rtfd), let a = NSAttributedString(rtfd: d, documentAttributes: nil) { return a }
-        if let d = first(rtf), let a = NSAttributedString(rtf: d, documentAttributes: nil) { return a }
+        if let d = first(rtfd), let a = try? NSAttributedString(data: d, options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil) { return a }
+        if let d = first(rtf), let a = try? NSAttributedString(data: d, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) { return a }
         if let d = first(html) {
             // NSAttributedString'in HTML okuyucusu uzak kaynakları indirebildiği için etiketleri kendimiz temizliyoruz.
             return NSAttributedString(string: stripHTML(String(decoding: d, as: UTF8.self)))
@@ -142,9 +152,21 @@ public enum Classifier {
         ]
         if let src = CGImageSourceCreateWithData(data as CFData, nil),
            let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) {
-            return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            return encode(cg)
         }
         return nil
+    }
+
+    static func png(from data: Data) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        return encode(cg)
+    }
+
+    private static func encode(_ image: CGImage) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, nil)
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
     public static func hash(_ prefix: String, _ data: Data) -> String {
