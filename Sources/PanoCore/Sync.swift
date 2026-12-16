@@ -307,6 +307,11 @@ public final class SyncService: @unchecked Sendable {
     public static func access<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        #if os(iOS)
+        // iOS, klasördeki yeni dosyaları ancak eşgüdümlü okumada tazeler
+        var error: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { _ in }
+        #endif
         return try body()
     }
 }
